@@ -1,0 +1,12 @@
+services:
+  edgepick:
+    build: .
+    restart: unless-stopped
+    user: "${EDGEPICK_UID:-1000}:${EDGEPICK_GID:-1000}"
+    environment:
+      WORKER_URL: ${WORKER_URL:?设置 Worker HTTPS 地址}
+      AGENT_TOKEN: ${AGENT_TOKEN:?设置 Agent 密钥}
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data
+    stop_grace_period: 20s

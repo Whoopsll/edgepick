@@ -1,0 +1,6 @@
+services:
+  edgepick:
+    image: edgepick-agent:runtime
+    build:
+      context: .
+      dockerfile: Dockerfile.runtime
