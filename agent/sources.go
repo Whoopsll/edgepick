@@ -53,6 +53,14 @@ func parseSource(text string) []Entry {
 		}
 		country := ""
 		conflict := false
+		note = strings.TrimSpace(note)
+		// A leading two-letter code may be followed by a separator or a remark,
+		// but never by a third ASCII letter (HKG and USA are not two-letter codes).
+		if len(note) >= 2 && note[0] >= 'A' && note[0] <= 'Z' && note[1] >= 'A' && note[1] <= 'Z' {
+			if len(note) == 2 || !(note[2] >= 'A' && note[2] <= 'Z' || note[2] >= 'a' && note[2] <= 'z') {
+				country = note[:2]
+			}
+		}
 		for _, field := range strings.Split(note, "|") {
 			f := strings.TrimSpace(field)
 			if len(f) == 2 && f[0] >= 'A' && f[0] <= 'Z' && f[1] >= 'A' && f[1] <= 'Z' {
@@ -132,11 +140,11 @@ func sources(ctx context.Context, c Config, blacklist []string) ([]Entry, *Sourc
 			}
 		} else {
 			info.Error = err.Error()
-			info.Cached = true
 			if cache.At.IsZero() || time.Since(cache.At) > 7*24*time.Hour {
 				report.Sources = append(report.Sources, info)
 				continue
 			}
+			info.Cached = true
 		}
 		info.At = cache.At.UTC().Format(time.RFC3339)
 		info.Count = len(cache.Entries)

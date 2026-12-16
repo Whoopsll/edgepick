@@ -2,7 +2,9 @@
 
 2026-12-16 已发布精简设置页。50 MB 下载地址、采样、重试、并发、补位批次、资源上限和北京时间均由 Worker 后端固定，页面只保留日常业务设置。单元测试和线上桌面、手机浏览器验证通过，升级前后订阅仍为原有 9 个节点，最低速度保持 30 Mbps。
 
-本次 Worker 已上线，本地源码及说明已更新。同步服务器源码副本时，Tailscale 地址和已知局域网地址的 SSH 均无法连接，因此服务器副本尚未同步此次仅涉及 Worker 的改动。Agent 本轮无需升级。
+本次 Worker 已上线，本地和服务器源码副本均已同步。服务器恢复连接后完成文件校验，源码由本地和 GitHub 管理，服务器不额外备份旧源码。容器正常运行，环境配置和数据目录保留。
+
+Agent 已更新以支持 `IP:端口#HK` 和 `IP:端口#JP [高速 by Jz 12M]`。刷新验证中，新增的 AutoSubFBot 来源成功解析 67 条记录，已发布的 9 个节点保持不变。相同地址端口的冲突国家标记继续排除。
 
 Worker 管理页面为 <https://edgepick.gegewu.dpdns.org/setting>。
 
@@ -18,4 +20,4 @@ Docker 已配置 1ms 镜像源 `https://docker.1ms.run`，测试镜像已成功�
 
 运行配置由 `compose.yaml` 和 `compose.runtime.yaml` 合并，服务器 `.env` 中的 `COMPOSE_FILE` 已指向这两个文件。因此在项目目录直接使用 `sudo docker compose ps`、`sudo docker compose logs -f edgepick` 或 `sudo docker compose up -d --build` 即可。
 
-容器已连接 Worker 并完成首次来源刷新，未启动正式测速。用户可在管理页选择国家并填写最低速度，再启动优选。运行数据位于 `data/`，UID/GID 为 1000，已验证服务器账户可直接读取。
+容器已连接 Worker，已完成来源刷新和正式维护。最新结果和缺额以管理页面为准。运行数据位于 `data/`，UID/GID 为 1000，已验证服务器账户可直接读取。
