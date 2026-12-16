@@ -49,7 +49,7 @@ export function validate(input) {
   if(!Array.isArray(c.sources)||!c.sources.length||c.sources.length>10) fail('来源需要 1～10 个');
   c.sources=[...new Set(c.sources.map(httpsURL))];
   if(!Array.isArray(c.countries)||c.countries.some(x=>! /^[A-Z]{2}$/.test(x))) fail('国家代码无效');
-  c.countries=[...new Set(c.countries)].sort();
+  c.countries=[...new Set(c.countries)];
   if(c.countries.length*c.perCountry>200) fail('总目标数量不能超过 200');
   c.healthURL=httpsURL(c.healthURL); c.speedURL=httpsURL(c.speedURL);
   if(!['trace','status'].includes(c.healthMode)) fail('检查模式无效');
@@ -60,11 +60,11 @@ export function validate(input) {
 export function runnable(c) {return c.countries.length>0 && c.minSpeedMbps>0;}
 export const key=e=>e.ip+':'+e.port;
 export function trim(entries,c,blacklist=[]) {
-  const seen=new Set(), counts={};
+  const seen=new Set(), counts={}, order=new Map(c.countries.map((code,i)=>[code,i]));
   return entries.filter(e=>{
-    const k=key(e); if(!c.countries.includes(e.country)||blacklist.includes(e.ip)||seen.has(k)||(counts[e.country]||0)>=c.perCountry) return false;
+    const k=key(e); if(!order.has(e.country)||blacklist.includes(e.ip)||seen.has(k)||(counts[e.country]||0)>=c.perCountry) return false;
     seen.add(k); counts[e.country]=(counts[e.country]||0)+1; return true;
-  }).sort((a,b)=>a.country.localeCompare(b.country));
+  }).sort((a,b)=>order.get(a.country)-order.get(b.country));
 }
 export function countryStatus(c,entries) {
   return Object.fromEntries(c.countries.map(country=>{const n=entries.filter(e=>e.country===country).length;return [country,{target:c.perCountry,available:n,missing:Math.max(0,c.perCountry-n)}];}));

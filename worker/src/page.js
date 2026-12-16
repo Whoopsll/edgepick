@@ -631,19 +631,62 @@ button:disabled {
 #countriesStatus {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 16px;
 }
 .quota-chip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 6px 11px;
   border-radius: 9px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+  transition: transform 0.14s, box-shadow 0.14s, opacity 0.14s, border-color 0.14s;
+}
+.quota-chip[draggable="true"] {
+  cursor: grab;
+  user-select: none;
+  padding-left: 8px;
+}
+.quota-chip[draggable="true"]:hover {
+  border-color: var(--accent-border);
+}
+.quota-chip[draggable="true"]:active {
+  cursor: grabbing;
+}
+.quota-chip[draggable="true"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent);
+}
+.quota-chip.is-dragging {
+  opacity: 0.4;
+  transform: scale(0.96);
+}
+.quota-chip.drop-before {
+  box-shadow: -3px 0 0 var(--accent);
+}
+.quota-chip.drop-after {
+  box-shadow: 3px 0 0 var(--accent);
+}
+.quota-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+.quota-chip[draggable="true"]:hover .quota-grip {
+  opacity: 0.95;
+}
+.quota-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: 2px;
 }
 .quota-chip.is-full {
   background: var(--success-soft);
@@ -1651,16 +1694,22 @@ details.raw-box pre {
 
 <script>
 const $ = id => document.getElementById(id);
-let state, bounds, cursor = null, detailID, detailPage = 0, sourceSignature = '', toastTimer = null;
+let state, bounds, cursor = null, detailID, detailPage = 0, sourceSignature = '', toastTimer = null, countryOrder = [], reordering = false, activeDrag = false;
 
 const names = {
   full: '全量优选', maintain: '检查补位', replace: '指定替换', refreshSources: '来源刷新',
   config: '设置调整', remove: '手动删除', blacklist: '黑名单',
   completed: '完成', partial: '部分完成', failed: '失败', cancelled: '已取消',
   expired: '租约过期', superseded: '设置已变化', pending: '等待服务器', running: '执行中',
-  healthy: '健康', unverified: '未复核'
+  healthy: '健康', unverified: '未复核', unavailable:'不可用',passed:'初筛通过',filtered:'未达门槛',
+  latency:'TCP 延迟初筛',health:'HTTPS 检查',download:'下载测速',source_check:'检查测速源'
 };
 const display = x => names[x] || x;
+const failureText = value => {
+  if(value?.startsWith('uplink_below_min_speed:'))return '出口网口的协商速率低于最低速度门槛，请先检查 WAN 网线和上游端口。'+value.slice(value.indexOf(':')+1);
+  const messages={runtime_limit:'达到任务时间上限，停止继续测试',candidate_limit:'达到候选数量上限',download_budget:'达到下载流量上限',below_min_speed:'下载速度低于最低门槛',latency_limit:'TCP 延迟超过上限',tcp_connect_failed:'TCP 连接失败',speed_sample_insufficient:'有效下载样本不足'};
+  return messages[value]||value;
+};
 const regions = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
 const regionName = code => { try { return regions.of(code) || code; } catch { return code; } };
 
@@ -1678,8 +1727,8 @@ function el(tag, attrs = {}, ...children) {
 }
 
 function stateTone(st) {
-  if (st === 'completed' || st === 'healthy') return 'success';
-  if (st === 'partial' || st === 'unverified' || st === 'pending') return 'warn';
+  if (st === 'completed' || st === 'healthy' || st==='passed') return 'success';
+  if (st === 'partial' || st === 'unverified' || st === 'pending' || st==='filtered') return 'warn';
   if (st === 'failed' || st === 'expired') return 'danger';
   if (st === 'running') return 'accent';
   return 'neutral';
@@ -1783,7 +1832,14 @@ function choices(selected = state.config.countries) {
   for (const code of codes) {
     const check = el('input', { type: 'checkbox', value: code });
     check.checked = selected.includes(code);
-    check.addEventListener('change', updateCountryCount);
+    check.addEventListener('change', () => {
+      if (check.checked) {
+        if (!countryOrder.includes(code)) countryOrder.push(code);
+      } else {
+        countryOrder = countryOrder.filter(x => x !== code);
+      }
+      updateCountryCount();
+    });
     const card = el('label', { className: 'country-card' },
       check,
       el('span', { className: 'country-info' },
@@ -1799,11 +1855,13 @@ function choices(selected = state.config.countries) {
 
 $('clearCountries').onclick = () => {
   $('countryChoices').querySelectorAll('input:checked').forEach(i => { i.checked = false; });
+  countryOrder = [];
   updateCountryCount();
 };
 
 function fill() {
   const c = state.config;
+  countryOrder = [...c.countries];
   $('sources').value = c.sources.join('\n');
   $('fields').replaceChildren();
   for (const [id, title, unit] of params) {
@@ -1842,13 +1900,191 @@ function fill() {
 function config() {
   const c = { configRevision: state.config.configRevision };
   c.sources = $('sources').value.split(/\n/).map(x => x.trim()).filter(Boolean);
-  c.countries = [...$('countryChoices').querySelectorAll('input:checked')].map(x => x.value);
+  const checked = new Set([...$('countryChoices').querySelectorAll('input:checked')].map(x => x.value));
+  c.countries = [...countryOrder.filter(x => checked.has(x)), ...[...checked].filter(x => !countryOrder.includes(x))];
   for (const [id] of params) {
     const v = $(id).value === '' ? null : Number($(id).value);
     c[id] = v;
   }
   c.schedule = { enabled: $('enabled').checked, time: $('time').value };
   return c;
+}
+
+function moveCountry(arr, fromCode, toCode, after) {
+  if (!fromCode || !toCode || fromCode === toCode) return null;
+  const next = arr.filter(x => x !== fromCode);
+  let idx = next.indexOf(toCode);
+  if (idx < 0) return null;
+  if (after) idx++;
+  next.splice(idx, 0, fromCode);
+  return next.every((v, i) => v === arr[i]) ? null : next;
+}
+
+async function reorderCountries(nextOrder) {
+  if (!nextOrder || reordering) return;
+  if (state.job) {
+    msg('当前有任务执行中，请等待完成或取消后再调整排序', 'error');
+    return;
+  }
+  reordering = true;
+  const prevConfig = state.config;
+  const orderMap = new Map(nextOrder.map((code, i) => [code, i]));
+  countryOrder = [...nextOrder];
+  state.config = { ...state.config, countries: nextOrder };
+  state.snapshot.entries = [...(state.snapshot.entries || [])].sort(
+    (a, b) => (orderMap.get(a.country) ?? 999) - (orderMap.get(b.country) ?? 999)
+  );
+  const prevCS = state.snapshot.countryStatus || {};
+  state.snapshot.countryStatus = Object.fromEntries(nextOrder.filter(k => k in prevCS).map(k => [k, prevCS[k]]));
+  renderCountriesStatus();
+  renderEntries();
+  try {
+    await api('config', { ...prevConfig, countries: nextOrder }, 'PUT');
+    await load();
+    msg('国家排序已保存并同步至订阅', 'success');
+  } catch (err) {
+    await load(true).catch(() => {});
+    msg(err.message, 'error');
+  } finally {
+    reordering = false;
+  }
+}
+
+function renderCountriesStatus() {
+  const cs = state.snapshot.countryStatus || {};
+  const csBox = $('countriesStatus');
+  csBox.replaceChildren();
+  const csEntries = Object.entries(cs);
+  if (!csEntries.length) {
+    csBox.append(el('span', { className: 'muted', text: '尚未选择目标国家', style: 'font-size:13px' }));
+    return;
+  }
+  const canDrag = csEntries.length > 1;
+  let dragCode = null, touchDragging = false, touchTarget = null, touchAfter = false, touchStartX = 0, touchStartY = 0;
+
+  const clearIndicators = () => {
+    csBox.querySelectorAll('.quota-chip').forEach(c => c.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+  };
+
+  for (const [k, v] of csEntries) {
+    const full = v.missing === 0;
+    const grip = canDrag ? el('span', { className: 'quota-grip', 'aria-hidden': 'true' }) : null;
+    if (grip) grip.innerHTML = '<svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1.15"/><circle cx="7" cy="3" r="1.15"/><circle cx="3" cy="7" r="1.15"/><circle cx="7" cy="7" r="1.15"/><circle cx="3" cy="11" r="1.15"/><circle cx="7" cy="11" r="1.15"/></svg>';
+
+    const chip = el('div', {
+      className: 'quota-chip ' + (full ? 'is-full' : 'is-short'),
+      'data-code': k,
+      draggable: canDrag ? 'true' : undefined,
+      tabindex: canDrag ? '0' : undefined,
+      title: canDrag ? '拖动或按 ← / → 键调整下发顺序' : undefined
+    },
+      grip,
+      el('span', { className: 'quota-code', text: k }),
+      el('span', { text: regionName(k) }),
+      el('span', { className: 'quota-ratio', text: v.available + '/' + v.target }),
+      !full ? el('span', { className: 'quota-miss', text: '缺 ' + v.missing }) : null
+    );
+
+    if (canDrag) {
+      chip.addEventListener('dragstart', e => {
+        dragCode = k;
+        activeDrag = true;
+        chip.classList.add('is-dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', k); } catch {}
+      });
+      chip.addEventListener('dragover', e => {
+        if (!dragCode || dragCode === k) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        const rect = chip.getBoundingClientRect();
+        const after = e.clientX >= rect.left + rect.width / 2;
+        chip.classList.toggle('drop-before', !after);
+        chip.classList.toggle('drop-after', after);
+      });
+      chip.addEventListener('dragleave', () => {
+        chip.classList.remove('drop-before', 'drop-after');
+      });
+      chip.addEventListener('drop', e => {
+        e.preventDefault();
+        const from = dragCode || e.dataTransfer.getData('text/plain');
+        const rect = chip.getBoundingClientRect();
+        const after = e.clientX >= rect.left + rect.width / 2;
+        clearIndicators();
+        dragCode = null;
+        activeDrag = false;
+        const next = moveCountry(state.config.countries, from, k, after);
+        if (next) reorderCountries(next);
+      });
+      chip.addEventListener('dragend', () => {
+        dragCode = null;
+        activeDrag = false;
+        clearIndicators();
+      });
+      chip.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const list = [...state.config.countries];
+        const idx = list.indexOf(k);
+        const target = e.key === 'ArrowLeft' ? idx - 1 : idx + 1;
+        if (idx < 0 || target < 0 || target >= list.length) return;
+        [list[idx], list[target]] = [list[target], list[idx]];
+        reorderCountries(list).then(() => {
+          csBox.querySelector('.quota-chip[data-code="' + k + '"]')?.focus();
+        });
+      });
+      chip.addEventListener('touchstart', e => {
+        if (e.touches.length !== 1) return;
+        dragCode = k;
+        touchDragging = false;
+        touchTarget = null;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      }, { passive: true });
+      chip.addEventListener('touchmove', e => {
+        if (dragCode !== k || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        if (!touchDragging) {
+          if (Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) < 8) return;
+          touchDragging = true;
+          activeDrag = true;
+          chip.classList.add('is-dragging');
+        }
+        e.preventDefault();
+        const hit = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.quota-chip[data-code]');
+        csBox.querySelectorAll('.quota-chip').forEach(c => c.classList.remove('drop-before', 'drop-after'));
+        if (hit && hit.dataset.code && hit.dataset.code !== k) {
+          const rect = hit.getBoundingClientRect();
+          touchAfter = t.clientX >= rect.left + rect.width / 2;
+          touchTarget = hit.dataset.code;
+          hit.classList.toggle('drop-before', !touchAfter);
+          hit.classList.toggle('drop-after', touchAfter);
+        } else {
+          touchTarget = null;
+        }
+      }, { passive: false });
+      const finishTouch = () => {
+        if (dragCode !== k) return;
+        const from = dragCode, to = touchTarget, after = touchAfter, wasDrag = touchDragging;
+        dragCode = null;
+        touchDragging = false;
+        activeDrag = false;
+        touchTarget = null;
+        clearIndicators();
+        if (wasDrag && to) {
+          const next = moveCountry(state.config.countries, from, to, after);
+          if (next) reorderCountries(next);
+        }
+      };
+      chip.addEventListener('touchend', finishTouch);
+      chip.addEventListener('touchcancel', finishTouch);
+    }
+
+    csBox.append(chip);
+  }
+  if (canDrag) {
+    csBox.append(el('span', { className: 'quota-hint', text: '拖拽可调整下发顺序' }));
+  }
 }
 
 function renderSources() {
@@ -1993,24 +2229,7 @@ async function load(edit = false) {
   const n = Object.values(state.sources?.countries || {}).reduce((a, b) => a + b, 0);
   $('estimate').textContent = '来源候选约 ' + n + ' 个';
 
-  const cs = state.snapshot.countryStatus || {};
-  const csBox = $('countriesStatus');
-  csBox.replaceChildren();
-  const csEntries = Object.entries(cs);
-  if (!csEntries.length) {
-    csBox.append(el('span', { className: 'muted', text: '尚未选择目标国家', style: 'font-size:13px' }));
-  } else {
-    for (const [k, v] of csEntries) {
-      const full = v.missing === 0;
-      csBox.append(el('div', { className: 'quota-chip ' + (full ? 'is-full' : 'is-short') },
-        el('span', { className: 'quota-code', text: k }),
-        el('span', { text: regionName(k) }),
-        el('span', { className: 'quota-ratio', text: v.available + '/' + v.target }),
-        !full ? el('span', { className: 'quota-miss', text: '缺 ' + v.missing }) : null
-      ));
-    }
-  }
-
+  renderCountriesStatus();
   renderEntries();
   renderSources();
   $('blacklistCount').textContent = state.blacklist.length + ' 个 IP';
@@ -2165,11 +2384,18 @@ async function detail() {
     )
   ));
 
-  if (r.error) body.append(el('div', { className: 'detail-error', text: r.error }));
+  if (r.error) body.append(el('div', { className: 'detail-error', text: failureText(r.error) }));
+  if(r.criteria)body.append(el('p',{className:'muted',text:'本轮门槛：最低 '+r.criteria.minSpeedMbps+' Mbps，延迟上限 '+r.criteria.maxLatencyMs+' ms'}));
 
-  const csEntries = Object.entries(r.countryStatus || {});
-  if (csEntries.length) {
-    const wrap = el('div', {}, el('div', { className: 'detail-sec-title', text: '国家达标情况' }));
+  const evaluated=Object.hasOwn(r,'evaluatedCountryStatus')?r.evaluatedCountryStatus:r.published?r.countryStatus:null;
+  const resultGroups=[['本轮结果',evaluated]];
+  if(!r.published&&r.type!=='refreshSources'){
+    body.append(el('p',{className:'muted',text:evaluated?'本轮结果未发布，订阅继续使用之前的节点。':'此记录没有保存可用的本轮结果统计，下方保留的订阅数量不代表本轮测试达标。'}));
+    resultGroups.push(['任务结束时保留的订阅',r.publishedCountryStatus||r.countryStatus]);
+  }
+  for(const [title,counts] of resultGroups) {
+    const csEntries=Object.entries(counts||{});if(!csEntries.length)continue;
+    const wrap = el('div', {}, el('div', { className: 'detail-sec-title', text: title }));
     const chips = el('div', { className: 'diff-list' });
     for (const [country, v] of csEntries) {
       chips.append(el('span', {
@@ -2201,16 +2427,16 @@ async function detail() {
     for (const e of r.details) {
       const addr = (e.country ? e.country + ' ' : '') + (e.ip || '') + (e.port ? ':' + e.port : '');
       const speedText = e.speedMeasured
-        ? '本轮测速 ' + e.speedMbps + ' Mbps'
-        : '本轮未测速' + (e.speedMbps != null ? ' · 历史 ' + e.speedMbps + ' Mbps' : '');
+        ? '本轮测速 ' + Number(e.speedMbps).toFixed(2) + ' Mbps'
+        : e.error==='below_min_speed'?'已测速，但旧记录没有保存实测速度':'本轮未测速' + (e.speedMbps != null ? ' · 历史 ' + Number(e.speedMbps).toFixed(2) + ' Mbps' : '');
       cards.append(el('div', { className: 'detail-card' },
         el('div', { className: 'detail-card-top' },
           el('strong', { className: 'mono', text: addr || '—' }),
-          el('span', { className: 'badge badge-' + stateTone(e.status), text: display(e.status || e.change || '') })
+          el('span', { className: 'badge badge-' + stateTone(e.status), text: e.phase==='latency'&&e.status==='healthy'?'初筛通过':display(e.status || e.change || '') })
         ),
-        el('div', { className: 'detail-card-metrics', text: [e.phase, e.latencyMs == null ? '延迟未测得' : '延迟 ' + e.latencyMs + ' ms', speedText].filter(Boolean).join(' · ') }),
+        el('div', { className: 'detail-card-metrics', text: [display(e.phase), e.latencyMs == null ? '延迟未测得' : '延迟 ' + Number(e.latencyMs).toFixed(1) + ' ms', speedText].filter(Boolean).join(' · ') }),
         e.speedTestedAt ? el('div', { className: 'muted', style: 'font-size:11.5px', text: '测速时间 ' + date(e.speedTestedAt) }) : null,
-        e.error ? el('div', { style: 'color:var(--danger-text);font-size:12px', text: e.error }) : null
+        e.error ? el('div', { style: 'color:var(--danger-text);font-size:12px', text: failureText(e.error) }) : null
       ));
     }
     wrap.append(cards);
@@ -2246,7 +2472,7 @@ $('historyNext').onclick = safeRun(() => history(true));
 })();
 
 setInterval(() => {
-  if (!$('app').hidden) load().catch(e => msg(e.message, 'error'));
+  if (!$('app').hidden && !activeDrag && !reordering) load().catch(e => msg(e.message, 'error'));
 }, 10000);
 </script>
 </body>

@@ -125,7 +125,9 @@ export async function command(store,s,op,b={},now=Date.now()) {
       }
       if(b.state==='completed') s.lastSuccess=stamp(now);
     }
-    const record={id:j.id,type:j.type,trigger:j.trigger,state:b.state,startedAt:j.startedAt,finishedAt:stamp(now),published,snapshotVersion:published?s.snapshot.snapshotVersion:null,error:String(b.error||'').slice(0,2000),downloadBytes:b.downloadBytes,sources:b.sources||null,countryStatus:countryStatus(s.config,published?s.snapshot.entries:before),changes:published?changes(before,s.snapshot.entries):[],details:b.details};
+    const evaluatedCountryStatus=j.type!=='refreshSources'&&['completed','partial'].includes(b.state)?countryStatus(s.config,b.entries):null;
+    const publishedCountryStatus=countryStatus(s.config,s.snapshot.entries);
+    const record={id:j.id,type:j.type,trigger:j.trigger,state:b.state,startedAt:j.startedAt,finishedAt:stamp(now),published,snapshotVersion:published?s.snapshot.snapshotVersion:null,error:String(b.error||'').slice(0,2000),downloadBytes:b.downloadBytes,sources:b.sources||null,countryStatus:evaluatedCountryStatus,evaluatedCountryStatus,publishedCountryStatus,criteria:{minSpeedMbps:s.config.minSpeedMbps,maxLatencyMs:s.config.maxLatencyMs},changes:published?changes(before,s.snapshot.entries):[],details:b.details};
     if(j.type!=='refreshSources')s.latestSummary={id:j.id,type:j.type,state:b.state,error:record.error,finishedAt:record.finishedAt,published,downloadBytes:b.downloadBytes};
     await history(store,record,now);
     await store.put('receipt:'+j.id,{leaseId:j.leaseId,agentId:j.agentId,at:now});

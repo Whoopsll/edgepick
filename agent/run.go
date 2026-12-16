@@ -28,18 +28,24 @@ type Runner struct {
 }
 
 func (r *Runner) detail(e Entry, phase string, err error) {
-	d := Diagnostic{Country: e.Country, IP: e.IP, Port: e.Port, Phase: phase, Status: "healthy", At: nowString(), Checked: e.Checked, SpeedTested: e.SpeedTested, SpeedMeasured: phase == "download" && err == nil}
+	d := Diagnostic{Country: e.Country, IP: e.IP, Port: e.Port, Phase: phase, Status: "healthy", At: nowString(), Checked: e.Checked, SpeedTested: e.SpeedTested, SpeedMeasured: phase == "download" && e.SpeedTested != ""}
+	if phase == "latency" {
+		d.Status = "passed"
+	}
 	if phase == "latency" || phase == "download" {
 		v := e.Latency
 		d.Latency = &v
 	}
-	if phase == "download" && err == nil || phase == "health" && e.SpeedTested != "" {
+	if d.SpeedMeasured || phase == "health" && e.SpeedTested != "" {
 		v := e.Speed
 		d.Speed = &v
 	}
 	if err != nil {
 		d.Status = "unavailable"
 		d.Error = err.Error()
+		if err.Error() == "below_min_speed" {
+			d.Status = "filtered"
+		}
 	}
 	if len(r.Details) < 2500 {
 		r.Details = append(r.Details, d)
@@ -196,6 +202,9 @@ func (r *Runner) run(ctx context.Context, state State) Result {
 					r.Reason = "candidate_limit"
 				}
 			}
+			if err := checkUplink(pool, *c.MinSpeed); err != nil {
+				return fail(err)
+			}
 			type probe struct {
 				e   Entry
 				err error
@@ -274,6 +283,9 @@ func (r *Runner) run(ctx context.Context, state State) Result {
 								}
 							}
 							err = speedErr
+							if err == nil {
+								e.SpeedTested = nowString()
+							}
 							if err != nil && (strings.Contains(err.Error(), "speed_source") || strings.Contains(err.Error(), "sample_insufficient")) {
 								if sourceErr := probeService.speedBaseline(taskCtx); sourceErr != nil {
 									r.detail(e, "download", err)

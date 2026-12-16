@@ -91,6 +91,33 @@ func TestMaintenanceKeepsHealthyCountryAndRanksWholeBatch(t *testing.T) {
 		t.Fatal("latency order or whole batch failed", f.calls)
 	}
 }
+func TestBelowThresholdMeasurementsRemainVisibleButAreNotSelected(t *testing.T) {
+	s, r, f := runFixture(t)
+	for ip := range f.speeds {
+		f.speeds[ip] = 5
+	}
+	got := r.run(context.Background(), s)
+	if len(got.Entries) != 1 || got.Entries[0].Country != "JP" {
+		t.Fatal("below-threshold entry selected", got.Entries)
+	}
+	count := 0
+	for _, d := range got.Details {
+		if d.Error == "below_min_speed" {
+			count++
+			if !d.SpeedMeasured || d.Speed == nil || *d.Speed != 5 || d.SpeedTested == "" || d.Status != "filtered" {
+				t.Fatalf("valid low speed was hidden: %+v", d)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("expected all three measured candidates, got %d", count)
+	}
+	for _, d := range got.Details {
+		if d.Phase == "latency" && d.Error == "" && d.Status != "passed" {
+			t.Fatal("TCP-only probe labelled healthy")
+		}
+	}
+}
 func TestHealthyNodesNeverNeedSourceOrDownload(t *testing.T) {
 	s, r, f := runFixture(t)
 	f.badIP = ""

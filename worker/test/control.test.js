@@ -64,6 +64,15 @@ test('failed replacement preserves snapshot and produces history',async()=>{
  await command(store,s,'result',r,time+1);assert.equal(s.snapshot.entries.length,4);assert.equal(s.snapshot.snapshotVersion,0);
  assert.equal(s.latestSummary.state,'failed');assert.equal(s.latestSummary.error,'source offline');assert.equal(s.latestSummary.published,false);
 });
+test('unpublished empty full run records zero evaluated nodes separately from retained subscription',async()=>{
+ const {s,store}=setup();await job(s,store,'full');const b={...result(s,[]),state:'partial',error:'runtime_limit'};
+ await command(store,s,'result',b,time+1);
+ const records=await store.list({prefix:'h:'});const r=[...records.values()][0];
+ assert.equal(r.published,false);assert.equal(r.evaluatedCountryStatus.JP.available,0);
+ assert.equal(r.countryStatus.JP.available,0);assert.equal(r.publishedCountryStatus.JP.available,2);
+ assert.equal(r.publishedCountryStatus.US.available,2);assert.equal(s.snapshot.entries.length,4);
+ assert.equal(r.criteria.minSpeedMbps,10);
+});
 test('history cleanup does not delete current data',async()=>{
  const {s,store}=setup();await job(s,store);await command(store,s,'result',result(s),time+1);await store.put('state',s);
  await clean(store,time+31*86400000);assert.equal((await store.list({prefix:'h:'})).size,0);assert.ok(await store.get('state'));
@@ -112,4 +121,23 @@ test('admin session, CSRF, agent auth and public sub are separated',async()=>{
  assert.equal((await call('/api/agent/state',null,{Cookie:cookie})).status,401);
  assert.equal((await call('/api/agent/state',null,{Authorization:'Bearer agent'})).status,200);
  assert.equal((await call('/sub')).status,503);
+});
+test('custom country order is preserved across config save, agent results and subscription',async()=>{
+ const {s,store}=setup();
+ s.config.countries=['DE','HK','JP','US'];
+ s.snapshot.entries=[entry('DE','4.4.4.4'),entry('HK','2.2.2.2'),entry('JP','1.1.1.1'),entry('US','8.8.8.8')];
+ const custom=['HK','US','HK','DE','JP'];
+ await command(store,s,'config',{...s.config,countries:custom},time+1);
+ assert.deepEqual(s.config.countries,['HK','US','DE','JP']);
+ assert.deepEqual(Object.keys(s.snapshot.countryStatus),['HK','US','DE','JP']);
+ assert.deepEqual(s.snapshot.entries.map(e=>e.country),['HK','US','DE','JP']);
+ const sub1=atob(await subscription(s.snapshot).text()).split('\n').map(l=>l.split('#')[1]);
+ assert.deepEqual(sub1,['HK','US','DE','JP']);
+ // Even if agent reports entries sorted alphabetically, worker publishes in custom order.
+ await job(s,store,'maintain');
+ const alpha=[entry('DE','4.4.4.4'),entry('HK','2.2.2.2'),entry('JP','1.1.1.1'),entry('US','8.8.8.8')];
+ await command(store,s,'result',result(s,alpha),time+2);
+ assert.deepEqual(s.snapshot.entries.map(e=>e.country),['HK','US','DE','JP']);
+ const sub2=atob(await subscription(s.snapshot).text()).split('\n').map(l=>l.split('#')[1]);
+ assert.deepEqual(sub2,['HK','US','DE','JP']);
 });
